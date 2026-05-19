@@ -47,6 +47,8 @@ URL as the iframe source when the "Use proxy" toggle is on.
 - **Frontend** — Vite + React, deployed as static assets to Amplify Hosting.
 - **Chat** — WebSocket directly to `wss://solassistantsdev.com/api/v3/chat/ws`
   (no backend proxy needed; auth travels inside the JSON payload).
-- **Iframe proxy** — Lambda Function URL (BUFFERED mode). Strips
+- **Iframe proxy** — API Gateway HTTP API → Lambda. Strips
   `X-Frame-Options`, `Content-Security-Policy`, COOP/COEP from upstream
   responses and injects `<base href>` so relative asset URLs resolve.
+  API Gateway is used instead of Lambda Function URLs because some AWS
+  Organizations SCPs block Function URLs with `AuthType=NONE`.

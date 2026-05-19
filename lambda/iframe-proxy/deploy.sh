@@ -82,45 +82,52 @@ else
     --zip-file fileb://function.zip >/dev/null
 fi
 
-# --- Function URL -----------------------------------------------------------
-echo "==> Configuring Function URL"
-if aws lambda get-function-url-config --function-name "$FUNCTION_NAME" --region "$REGION" >/dev/null 2>&1; then
-  aws lambda update-function-url-config \
+# --- API Gateway HTTP API ---------------------------------------------------
+# We use API Gateway HTTP API rather than Lambda Function URLs because some
+# AWS Organizations SCPs block Function URLs with AuthType=NONE.
+API_NAME="${API_NAME:-iframe-proxy-api}"
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+LAMBDA_ARN="arn:aws:lambda:${REGION}:${ACCOUNT_ID}:function:${FUNCTION_NAME}"
+
+echo "==> Ensuring HTTP API $API_NAME exists"
+API_ID=$(aws apigatewayv2 get-apis \
+  --region "$REGION" \
+  --query "Items[?Name=='${API_NAME}'].ApiId | [0]" \
+  --output text)
+
+if [ -z "$API_ID" ] || [ "$API_ID" = "None" ]; then
+  API_ID=$(aws apigatewayv2 create-api \
     --region "$REGION" \
-    --function-name "$FUNCTION_NAME" \
-    --auth-type NONE \
-    --invoke-mode BUFFERED \
-    --cors '{"AllowOrigins":["*"],"AllowMethods":["GET"],"AllowHeaders":["*"],"MaxAge":3600}' >/dev/null
+    --name "$API_NAME" \
+    --protocol-type HTTP \
+    --target "$LAMBDA_ARN" \
+    --query ApiId --output text)
+  echo "    Created API $API_ID"
 else
-  aws lambda create-function-url-config \
-    --region "$REGION" \
-    --function-name "$FUNCTION_NAME" \
-    --auth-type NONE \
-    --invoke-mode BUFFERED \
-    --cors '{"AllowOrigins":["*"],"AllowMethods":["GET"],"AllowHeaders":["*"],"MaxAge":3600}' >/dev/null
+  echo "    Reusing API $API_ID"
 fi
 
-# Function URLs with auth NONE need a resource-based permission policy
-if ! aws lambda get-policy --function-name "$FUNCTION_NAME" --region "$REGION" 2>/dev/null | grep -q "FunctionURLAllowPublicAccess"; then
+STMT_ID="apigw-${API_NAME}-invoke"
+if ! aws lambda get-policy --function-name "$FUNCTION_NAME" --region "$REGION" 2>/dev/null \
+     | grep -q "\"Sid\":\"${STMT_ID}\""; then
   aws lambda add-permission \
     --region "$REGION" \
     --function-name "$FUNCTION_NAME" \
-    --statement-id FunctionURLAllowPublicAccess \
-    --action lambda:InvokeFunctionUrl \
-    --principal "*" \
-    --function-url-auth-type NONE >/dev/null
+    --statement-id "$STMT_ID" \
+    --action lambda:InvokeFunction \
+    --principal apigateway.amazonaws.com \
+    --source-arn "arn:aws:execute-api:${REGION}:${ACCOUNT_ID}:${API_ID}/*/*" >/dev/null
 fi
 
-URL=$(aws lambda get-function-url-config \
+URL=$(aws apigatewayv2 get-api \
   --region "$REGION" \
-  --function-name "$FUNCTION_NAME" \
-  --query FunctionUrl \
-  --output text)
+  --api-id "$API_ID" \
+  --query ApiEndpoint --output text)
 
 rm -f function.zip
 
 echo
-echo "Function URL: $URL"
+echo "API endpoint: $URL"
 echo
 echo "Set this in Amplify Hosting → Environment variables:"
-echo "  VITE_IFRAME_PROXY_URL = ${URL%/}"
+echo "  VITE_IFRAME_PROXY_URL = $URL"
