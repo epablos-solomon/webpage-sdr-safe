@@ -100,14 +100,8 @@ export const handler = async (event) => {
 
   if (isHtml) {
     let body = await upstream.text();
-    const baseHref =
-      targetUrl.origin + targetUrl.pathname.replace(/[^/]*$/, '');
-    const baseTag = `<base href="${baseHref}">`;
-    if (/<head[^>]*>/i.test(body)) {
-      body = body.replace(/<head[^>]*>/i, (m) => m + baseTag);
-    } else {
-      body = baseTag + body;
-    }
+    body = injectBase(body, targetUrl);
+    body = relaxCors(body);
     return {
       statusCode: upstream.status,
       headers: responseHeaders,
@@ -145,4 +139,37 @@ function buildSelfBase(event) {
     event.headers?.['X-Forwarded-Proto'] ||
     'https';
   return `${proto}://${host}`;
+}
+
+// Inject a <base href> so relative URLs inside the HTML resolve against the
+// real origin instead of the proxy domain.
+function injectBase(body, targetUrl) {
+  const baseHref = targetUrl.origin + targetUrl.pathname.replace(/[^/]*$/, '');
+  const baseTag = `<base href="${baseHref}">`;
+  if (/<head[^>]*>/i.test(body)) {
+    return body.replace(/<head[^>]*>/i, (m) => m + baseTag);
+  }
+  return baseTag + body;
+}
+
+// Strip attributes/tags that force the browser to enforce CORS on third-party
+// asset loads. Modern Vite/Webpack builds emit `<link>` / `<script>` with the
+// `crossorigin` attribute; without that attribute, classic styles & scripts
+// load in opaque mode without CORS checks (which is all we need to render the
+// page visually in an iframe).
+function relaxCors(body) {
+  let out = body;
+  out = out.replace(/<(script|link)\b([^>]*)>/gi, (match, tag, attrs) => {
+    let cleaned = attrs
+      .replace(/\s+crossorigin(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+      .replace(/\s+integrity=(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    return `<${tag}${cleaned}>`;
+  });
+  // modulepreload hints require CORS and add no functionality once the
+  // crossorigin attribute is stripped from the actual <script>; drop them.
+  out = out.replace(
+    /<link\b[^>]*\brel\s*=\s*["']?modulepreload["']?[^>]*>/gi,
+    ''
+  );
+  return out;
 }
