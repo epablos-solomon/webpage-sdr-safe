@@ -20,8 +20,13 @@ export default function App() {
     );
   }
 
+  // In dev, Vite serves /iframe-proxy via the middleware in vite.config.js.
+  // In production (Amplify Hosting), set VITE_IFRAME_PROXY_URL to the Lambda
+  // Function URL deployed from lambda/iframe-proxy. Both endpoints accept
+  // ?url=<encoded-target>.
+  const proxyBase = (import.meta.env.VITE_IFRAME_PROXY_URL || '/iframe-proxy').replace(/\/$/, '');
   const iframeSrc = config.useProxy
-    ? `/iframe-proxy?url=${encodeURIComponent(config.url)}`
+    ? `${proxyBase}${proxyBase.startsWith('http') ? '/' : ''}?url=${encodeURIComponent(config.url)}`
     : config.url;
 
   return (

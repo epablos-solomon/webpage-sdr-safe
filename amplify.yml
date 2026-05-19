@@ -1,0 +1,22 @@
+version: 1
+frontend:
+  phases:
+    preBuild:
+      commands:
+        - npm ci
+    build:
+      commands:
+        - npm run build
+  artifacts:
+    baseDirectory: dist
+    files:
+      - '**/*'
+  cache:
+    paths:
+      - node_modules/**/*
+
+# Amplify Hosting serves dist/ as a static site. The chat WebSocket goes
+# directly to wss://solassistantsdev.com (no proxy needed). The iframe proxy
+# is provided by the standalone Lambda in lambda/iframe-proxy — deploy it
+# separately with deploy.sh and set VITE_IFRAME_PROXY_URL in Amplify
+# environment variables.

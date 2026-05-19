@@ -1,0 +1,11 @@
+{
+  "name": "iframe-proxy",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "main": "index.mjs",
+  "description": "Serverless iframe proxy that strips X-Frame-Options and CSP",
+  "engines": {
+    "node": ">=20"
+  }
+}

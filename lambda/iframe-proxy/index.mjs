@@ -1,0 +1,148 @@
+// AWS Lambda — iframe-proxy
+//
+// Mirrors the Vite dev middleware in vite.config.js. Fetches an arbitrary URL
+// server-side, strips frame-blocking headers (X-Frame-Options, CSP), and
+// injects a <base href> so the browser resolves relative asset URLs against
+// the real origin.
+//
+// Deploy as a Lambda Function URL (auth: NONE, response mode: BUFFERED).
+// Frontend calls it as the iframe src:
+//   https://<function-url>/?url=<encoded-target>
+
+const BLOCKED_REQUEST_HEADERS = new Set([
+  'host',
+  'connection',
+  'content-length',
+  'x-forwarded-for',
+  'x-forwarded-proto',
+  'x-forwarded-port',
+  'x-amzn-trace-id',
+  'x-amzn-tls-version',
+  'x-amzn-tls-cipher-suite',
+  'cdn-loop',
+]);
+
+const STRIPPED_RESPONSE_HEADERS = new Set([
+  'x-frame-options',
+  'content-security-policy',
+  'content-security-policy-report-only',
+  'cross-origin-opener-policy',
+  'cross-origin-embedder-policy',
+  'cross-origin-resource-policy',
+  'content-encoding', // fetch already decompressed
+  'content-length', // we may modify the body
+  'transfer-encoding',
+]);
+
+export const handler = async (event) => {
+  const qs = event.queryStringParameters || {};
+  const target = qs.url;
+
+  if (!target) {
+    return json(400, { error: 'Missing url query parameter' });
+  }
+
+  let targetUrl;
+  try {
+    targetUrl = new URL(target);
+  } catch {
+    return json(400, { error: 'Invalid url' });
+  }
+
+  if (!/^https?:$/.test(targetUrl.protocol)) {
+    return json(400, { error: 'Only http(s) protocols are allowed' });
+  }
+
+  const method = event.requestContext?.http?.method || 'GET';
+  const requestHeaders = {
+    'user-agent':
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
+      '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'accept-language': 'en-US,en;q=0.9',
+  };
+  for (const [k, v] of Object.entries(event.headers || {})) {
+    const lower = k.toLowerCase();
+    if (BLOCKED_REQUEST_HEADERS.has(lower)) continue;
+    if (lower === 'cookie') continue;
+    requestHeaders[lower] = v;
+  }
+
+  let upstream;
+  try {
+    upstream = await fetch(targetUrl.href, {
+      method,
+      headers: requestHeaders,
+      redirect: 'manual',
+    });
+  } catch (err) {
+    return json(502, { error: 'Upstream fetch failed', detail: err.message });
+  }
+
+  const responseHeaders = {};
+  for (const [k, v] of upstream.headers.entries()) {
+    if (STRIPPED_RESPONSE_HEADERS.has(k.toLowerCase())) continue;
+    responseHeaders[k] = v;
+  }
+
+  // Rewrite redirects to keep them inside the proxy
+  if (upstream.status >= 300 && upstream.status < 400) {
+    const location = upstream.headers.get('location');
+    if (location) {
+      const absolute = new URL(location, targetUrl).toString();
+      const selfBase = buildSelfBase(event);
+      responseHeaders.location = `${selfBase}/?url=${encodeURIComponent(absolute)}`;
+    }
+  }
+
+  const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+  const isHtml = contentType.includes('text/html');
+
+  if (isHtml) {
+    let body = await upstream.text();
+    const baseHref =
+      targetUrl.origin + targetUrl.pathname.replace(/[^/]*$/, '');
+    const baseTag = `<base href="${baseHref}">`;
+    if (/<head[^>]*>/i.test(body)) {
+      body = body.replace(/<head[^>]*>/i, (m) => m + baseTag);
+    } else {
+      body = baseTag + body;
+    }
+    return {
+      statusCode: upstream.status,
+      headers: responseHeaders,
+      body,
+      isBase64Encoded: false,
+    };
+  }
+
+  // Binary / non-HTML — pass through base64-encoded
+  const buf = Buffer.from(await upstream.arrayBuffer());
+  return {
+    statusCode: upstream.status,
+    headers: responseHeaders,
+    body: buf.toString('base64'),
+    isBase64Encoded: true,
+  };
+};
+
+function json(statusCode, payload) {
+  return {
+    statusCode,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  };
+}
+
+function buildSelfBase(event) {
+  const host =
+    event.requestContext?.domainName ||
+    event.headers?.host ||
+    event.headers?.Host ||
+    '';
+  const proto =
+    event.headers?.['x-forwarded-proto'] ||
+    event.headers?.['X-Forwarded-Proto'] ||
+    'https';
+  return `${proto}://${host}`;
+}
