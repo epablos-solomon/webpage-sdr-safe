@@ -24,18 +24,13 @@
 const WS_BASE = 'wss://solassistantsdev.com';
 const WS_PATH = '/api/v3/chat/ws';
 
-export function generateSessionId() {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID();
-  }
-  return 'sess-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-}
-
 /**
  * Send one chat turn over a fresh WebSocket. Resolves when the server emits
  * `{type:"done"}` (or closes the socket cleanly). Calls onChunk for each
  * text_delta. Optional onToolCall / onToolOutput for visibility into agent
  * tool usage.
+ *
+ * `sessionId` must be a real backend session from POST /api/v3/sessions/create.
  */
 export function streamChat({
   consumerKey,

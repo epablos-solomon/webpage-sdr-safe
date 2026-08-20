@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { streamChat, generateSessionId } from '../api/chatStream.js';
+import { streamChat } from '../api/chatStream.js';
+import { createSession } from '../api/sessions.js';
 
 const MARKDOWN_COMPONENTS = {
   a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
@@ -14,11 +15,16 @@ export default function ChatWidget({ config }) {
   const [streaming, setStreaming] = useState(false);
   const abortRef = useRef(null);
   const scrollRef = useRef(null);
+  // Backend session_id from POST /api/v3/sessions/create (null until first send).
+  const sessionIdRef = useRef(null);
+  const sessionCreatePromiseRef = useRef(null);
 
-  const sessionId = useMemo(
-    () => generateSessionId(),
-    [config.consumerKey, config.agentId, config.workspaceId]
-  );
+  // Reset session when credentials change so we don't reuse a foreign session.
+  useEffect(() => {
+    sessionIdRef.current = null;
+    sessionCreatePromiseRef.current = null;
+    setMessages([]);
+  }, [config.consumerKey, config.agentId, config.workspaceId]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -29,6 +35,26 @@ export default function ChatWidget({ config }) {
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
+
+  const ensureSession = useCallback(async () => {
+    if (sessionIdRef.current) return sessionIdRef.current;
+    if (sessionCreatePromiseRef.current) return sessionCreatePromiseRef.current;
+
+    sessionCreatePromiseRef.current = createSession({
+      consumerKey: config.consumerKey,
+      workspaceId: config.workspaceId || undefined,
+      title: config.agentId ? `Demo chat (${config.agentId.slice(0, 8)})` : 'SAFE Demo chat',
+    })
+      .then((id) => {
+        sessionIdRef.current = id;
+        return id;
+      })
+      .finally(() => {
+        sessionCreatePromiseRef.current = null;
+      });
+
+    return sessionCreatePromiseRef.current;
+  }, [config.consumerKey, config.agentId, config.workspaceId]);
 
   async function handleSend(e) {
     e.preventDefault();
@@ -45,6 +71,7 @@ export default function ChatWidget({ config }) {
     abortRef.current = controller;
 
     try {
+      const sessionId = await ensureSession();
       await streamChat({
         consumerKey: config.consumerKey,
         agentId: config.agentId,

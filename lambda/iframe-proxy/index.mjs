@@ -102,6 +102,7 @@ export const handler = async (event) => {
     let body = await upstream.text();
     body = injectBase(body, targetUrl);
     body = relaxCors(body);
+    body = proxyModuleScripts(body, targetUrl, buildSelfBase(event));
     return {
       statusCode: upstream.status,
       headers: responseHeaders,
@@ -150,6 +151,34 @@ function injectBase(body, targetUrl) {
     return body.replace(/<head[^>]*>/i, (m) => m + baseTag);
   }
   return baseTag + body;
+}
+
+// Rewrite the `src` of <script type="module"> tags so they go through the
+// proxy. ES module scripts always trigger CORS by spec, even without the
+// `crossorigin` attribute — the only way around it is to make the browser
+// see the script as same-origin, which means routing it through us.
+//
+// This is safe only for bundles without nested relative imports. With
+// imports, the inner `./chunk.js` resolves relative to the script's URL
+// (which has `?url=` query, dropped in resolution) and would 404.
+function proxyModuleScripts(body, targetUrl, selfBase) {
+  return body.replace(
+    /<script\b([^>]*?)\bsrc\s*=\s*(["'])([^"']+)\2([^>]*)>/gi,
+    (match, attrsBefore, _quote, src, attrsAfter) => {
+      const allAttrs = `${attrsBefore} ${attrsAfter}`;
+      // Only rewrite type="module" — classic scripts don't need this and
+      // rewriting them might break inline ordering / globals.
+      if (!/\btype\s*=\s*["']?module["']?/i.test(allAttrs)) return match;
+      let absolute;
+      try {
+        absolute = new URL(src, targetUrl).href;
+      } catch {
+        return match;
+      }
+      const proxied = `${selfBase}/?url=${encodeURIComponent(absolute)}`;
+      return `<script${attrsBefore} src="${proxied}"${attrsAfter}>`;
+    }
+  );
 }
 
 // Strip attributes/tags that force the browser to enforce CORS on third-party
